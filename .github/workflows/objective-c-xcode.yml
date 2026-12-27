@@ -1,4 +1,3 @@
-
 name: Cyanide - Build and Analyze
 
 on:
@@ -84,3 +83,33 @@ jobs:
             TestResults.xcresult
             *.log
           if-no-files-found: ignore
+
+  build-ipa:
+    name: Build Unsigned IPA
+    runs-on: macos-latest
+    needs: analyze
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install xcbeautify (optional)
+        run: brew install xcbeautify
+
+      - name: Make build script executable
+        run: chmod +x scripts/build.sh
+
+      - name: Build IPA
+        run: ./scripts/build.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cyanide-ipa
+          path: build/*.ipa
+          if-no-files-found: error
