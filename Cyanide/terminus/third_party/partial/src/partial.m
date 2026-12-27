@@ -118,40 +118,75 @@
 }
 
 - (NSError*)_getMetadata {
-    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:self->_url];
-    request.HTTPMethod = @"HEAD";
+    NSMutableURLRequest* headRequest = [NSMutableURLRequest requestWithURL:self->_url];
+    headRequest.HTTPMethod = @"HEAD";
 
-    NSHTTPURLResponse* response = nil;
-    NSError* error = nil;
-    [self _makeSynchronousRequest:request returningResponse:&response error:&error];
-    if (error) {
-        log(@"Error: %@", error);
-        return err_with_underlying(error, @"Failed to fetch file metadata!");
+    NSHTTPURLResponse* headResponse = nil;
+    NSError* headError = nil;
+    [self _makeSynchronousRequest:headRequest
+                returningResponse:&headResponse
+                             error:&headError];
+
+    // Some firmware CDNs omit Accept-Ranges / Content-Length from HEAD even
+    // though they correctly support byte-range GETs. Keep the fast HEAD path,
+    // but verify metadata with a one-byte range request when HEAD is incomplete.
+    NSString* acceptedRanges =
+        [headResponse valueForHTTPHeaderField:@"Accept-Ranges"];
+    int64_t expectedLength = headResponse.expectedContentLength;
+    if (!headError && headResponse.statusCode == 200 &&
+        [acceptedRanges caseInsensitiveCompare:@"bytes"] == NSOrderedSame &&
+        expectedLength > 0) {
+        self->_size = (NSUInteger)expectedLength;
+        return nil;
     }
 
-    if (response.statusCode != 200) {
-        log(@"Server did not return a 200 status code!");
-        return err(@"Server did not return a 200 status code!");
+    NSMutableURLRequest* probeRequest =
+        [NSMutableURLRequest requestWithURL:self->_url];
+    [probeRequest setValue:@"bytes=0-0" forHTTPHeaderField:@"Range"];
+
+    NSHTTPURLResponse* probeResponse = nil;
+    NSError* probeError = nil;
+    NSData* probeData = [self _makeSynchronousRequest:probeRequest
+                                    returningResponse:&probeResponse
+                                                 error:&probeError];
+    if (probeError || !probeData) {
+        NSError* underlying = probeError ?: headError;
+        if (underlying) {
+            log(@"HEAD metadata failed (%@); range probe failed (%@)",
+                headError, probeError);
+            return err_with_underlying(underlying,
+                @"Unable to determine firmware archive size using HEAD or byte-range GET.");
+        }
+        return err(@"Unable to determine firmware archive size: range probe returned no data.");
     }
 
-    // Check for range support
-    NSString* range = [response valueForHTTPHeaderField:@"Accept-Ranges"];
-    if (![range isEqualToString:@"bytes"]) {
-        log(@"Server does not support range requests!");
-        return err(@"Server does not support range requests!");
+    if (!probeResponse || probeResponse.statusCode != 206 ||
+        probeData.length != 1) {
+        log(@"Range metadata probe returned status=%ld bytes=%lu",
+            (long)probeResponse.statusCode, (unsigned long)probeData.length);
+        return err(@"Firmware server did not honor the metadata byte-range request (expected HTTP 206 with one byte).");
     }
 
-    self->_size = response.expectedContentLength;
-    if (self->_size == NSURLResponseUnknownLength) {
-        log(@"Size is unknown!");
-        return err(@"Size is unknown!");
+    NSString* contentRange =
+        [probeResponse valueForHTTPHeaderField:@"Content-Range"];
+    NSString* prefix = @"bytes 0-0/";
+    if (![contentRange hasPrefix:prefix]) {
+        return err(@"Firmware server returned an invalid Content-Range header.");
     }
 
-    if (self->_size == 0) {
-        log(@"Size is zero!");
-        return err(@"Size is zero!");
+    NSString* totalString =
+        [contentRange substringFromIndex:prefix.length];
+    NSScanner* scanner = [NSScanner scannerWithString:totalString];
+    unsigned long long totalLength = 0;
+    if (![scanner scanUnsignedLongLong:&totalLength] ||
+        !scanner.isAtEnd || totalLength == 0 ||
+        totalLength > (unsigned long long)NSUIntegerMax) {
+        return err(@"Firmware server returned an invalid total archive size.");
     }
 
+    self->_size = (NSUInteger)totalLength;
+    log(@"Archive metadata resolved from byte-range probe: %lu bytes",
+        (unsigned long)self->_size);
     return nil;
 }
 
