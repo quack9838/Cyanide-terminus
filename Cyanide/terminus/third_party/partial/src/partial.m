@@ -134,7 +134,7 @@
         [headResponse valueForHTTPHeaderField:@"Accept-Ranges"];
     int64_t expectedLength = headResponse.expectedContentLength;
     if (!headError && headResponse.statusCode == 200 &&
-        [acceptedRanges caseInsensitiveCompare:@"bytes"] == NSOrderedSame &&
+        [acceptedRanges.lowercaseString isEqualToString:@"bytes"] &&
         expectedLength > 0) {
         self->_size = (NSUInteger)expectedLength;
         return nil;
