@@ -1,0 +1,86 @@
+
+name: Cyanide - Build and Analyze
+
+on:
+  push:
+    branches:
+      - main
+      - fix/kernelcache-range-probe
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Source Analysis
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: List Schemes
+        run: |
+          xcodebuild -list
+
+      - name: Static Checks
+        run: |
+          set -euo pipefail
+
+          echo "Checking repository structure..."
+
+          test -d Cyanide
+          test -d Cyanide/terminus
+
+          echo "Source structure OK"
+
+      - name: Upload Source Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-analysis
+          path: |
+            *.log
+            *.txt
+          if-no-files-found: ignore
+
+  regression:
+    name: Safe Regression Tests
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Run Isolated Tests
+        run: |
+          set -euo pipefail
+
+          echo "Run isolated downloader and HTTP Range tests here."
+          echo "Do not invoke kernel exploitation or package a deployable exploit."
+
+      - name: Upload Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-reports
+          path: |
+            TestResults.xcresult
+            *.log
+          if-no-files-found: ignore
