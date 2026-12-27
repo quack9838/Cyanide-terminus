@@ -1,0 +1,115 @@
+name: Cyanide - CI and Simulator Build
+
+on:
+  push:
+    branches:
+      - main
+      - fix/kernelcache-range-probe
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cyanide-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-and-python:
+    name: Source checks and isolated Python regressions
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Validate project metadata
+        run: |
+          set -euo pipefail
+          plutil -lint Cyanide/Info.plist
+          plutil -lint Cyanide.xcodeproj/project.pbxproj
+          python -m compileall -q tests scripts/tests
+
+      - name: Run isolated Python regression tests
+        run: |
+          set -euo pipefail
+          # Kernel-pointer/exploit-adjacent tests are deliberately not invoked
+          # by this CI workflow.
+          python -m pytest -q tests scripts/tests \
+            --ignore=tests/review-kernel-pointer
+
+      - name: Upload Python test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-regression-report
+          path: |
+            .pytest_cache
+          if-no-files-found: ignore
+
+  native-regressions:
+    name: Native archive and release regressions
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Run archive integrity tests
+        run: tests/review-archive-integrity/run_native_tests.sh
+
+      - name: Run release script regressions
+        run: |
+          set -euo pipefail
+          tests/review-release/test_build_changelog.sh
+          tests/review-release/test_release_notes.sh
+
+  simulator-build:
+    name: Xcode iOS Simulator compile check (no IPA)
+    runs-on: macos-latest
+    needs:
+      - source-and-python
+      - native-regressions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Build simulator app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Cyanide.xcodeproj \
+            -scheme Cyanide \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build-simulator.log
+
+      - name: Upload simulator build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-build-log
+          path: build-simulator.log
+          if-no-files-found: ignore
